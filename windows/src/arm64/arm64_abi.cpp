@@ -328,12 +328,9 @@ int64_t do_syscall(uint64_t nr, const uint64_t a[6]) {
             const auto f = shim<int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t)>("kill");
             return f(static_cast<int64_t>(a[0]), static_cast<int64_t>(a[1]));
         }
-        // tkill(tid, sig), tgkill(tgid, tid, sig) and the queueing forms
-        // rt_tgsigqueueinfo(tgid, tid, sig, info) and rt_sigqueueinfo(pid, sig, info): signals to this
-        // process's own threads, delivered as the shim's tkill, tgkill and kill do (signal.cpp). The info
-        // is dropped: the handler sees si_code SI_TKILL, not the caller's. A crash reporter ends its
-        // handler by queueing the fault's signal again with the old action restored, and exits when the
-        // call fails.
+        // Signals to this process's own threads, delivered as the shim's tkill, tgkill and kill do (signal.cpp);
+        // the queued info is dropped (the handler sees SI_TKILL). A crash reporter re-queues the fault's signal at
+        // the end of its handler and exits if that fails.
         case 130: return via(200);
         case 131: case 240: return via(234);
         case 138: return via(129);

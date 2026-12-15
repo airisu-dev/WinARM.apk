@@ -297,8 +297,7 @@ static void test_locale_and_syscall(void) {
           mapped && syscall(kSysMprotect, raw + 65536, 65536L, 1L) == 0 && syscall(kSysMunmap, raw, 1L << 20) == 0, 0);
 }
 
-// process_vm_readv/writev on this process: Unity's crash reporter reads the memory around each register
-// with it, and copies by hand (faulting on a register that holds 0) when the call fails with ENOSYS.
+// process_vm_readv/writev on this process.
 int getpid(void);
 struct vm_iovec { void* base; unsigned long len; };
 static void test_process_vm(void) {
@@ -319,6 +318,23 @@ static void test_process_vm(void) {
     struct vm_iovec lw = {out, 4}, rw = {dst, 4};
     check("process_vm_writev copies into this process",
           syscall(kSysProcessVmWritev, pid, &lw, 1L, &rw, 1L, 0L) == 4 && dst[1] == 'y', 0);
+    // Linux refuses a read-only page (EFAULT), or writes the bytes before it.
+    char* pages = mmap(0, 8192, 3, 0x22, -1, 0);  // PROT_READ|WRITE, MAP_PRIVATE|ANONYMOUS
+    const int ro = pages != (char*)-1 && mprotect(pages + 4096, 4096, 1) == 0;
+    struct vm_iovec rro = {ro ? pages + 4096 : 0, 4};
+    check("process_vm_writev into a read-only page fails with EFAULT",
+          ro && syscall(kSysProcessVmWritev, pid, &lw, 1L, &rro, 1L, 0L) == -1 && *__errno() == 14 &&
+              pages[4096] == 0, 0);
+    char eight[8] = "abcdefg";
+    struct vm_iovec l8 = {eight, 8}, r8 = {ro ? pages + 4092 : 0, 8};
+    check("process_vm_writev stops at a read-only page with the bytes before it",
+          ro && syscall(kSysProcessVmWritev, pid, &l8, 1L, &r8, 1L, 0L) == 4 && pages[4095] == 'd' &&
+              pages[4096] == 0, 0);
+    check("process_vm_writev into a read-only executable page (code) fails with EFAULT",
+          ro && mprotect(pages + 4096, 4096, 5) == 0 &&  // PROT_READ|PROT_EXEC
+              syscall(kSysProcessVmWritev, pid, &lw, 1L, &rro, 1L, 0L) == -1 && *__errno() == 14 &&
+              pages[4096] == 0, 0);
+    if (pages != (char*)-1) munmap(pages, 8192);
     remote.base = src;
     check("process_vm_readv of another process fails with ESRCH",
           syscall(kSysProcessVmReadv, pid + 4, &local, 1L, &remote, 1L, 0L) == -1 && *__errno() == 3, 0);

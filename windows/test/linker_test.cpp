@@ -358,8 +358,7 @@ int main(int argc, char** argv) {
     check("RTLD_DEFAULT finds the global library before libc",
           from_interpose(linker.lookup(nullptr, "strlen", nullptr, &error)));
 
-    // Last: retaining lasts for the rest of the process. A closing app's teardown dlcloses while its threads still
-    // run the code, and nothing is unmapped then.
+    // Last: retaining lasts for the rest of the process.
     winapk::GuestLinker::retain_libraries();
     if (void* const doomed = linker.open(kPlugin, winapk::GuestLinker::kRtldNow, &error)) {
         void* const fn = linker.lookup(doomed, "link_plugin_square", nullptr, &error);

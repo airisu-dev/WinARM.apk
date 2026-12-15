@@ -1396,15 +1396,30 @@ int64_t guest_futex(uint32_t* uaddr, int op, uint32_t val, const GuestTimespec* 
     *guest_errno() = kENOSYS;
     return -1;
 }
-// process_vm_readv(2) and process_vm_writev(2) of this process. A crash reporter reads the memory
-// around the registers with them (Unity) and, where they fail with ENOSYS, falls back to a plain
-// copy that faults on the first unmapped address (a register that holds 0). Linux answers an
-// unreadable address with EFAULT, or with the bytes copied before it; ReadProcessMemory and
-// WriteProcessMemory on this process report the same. Another process is not the app's to touch.
+// This process only. A crash reporter (Unity) reads memory around registers with them and, on ENOSYS, falls
+// back to a copy that faults on a register that holds 0. Linux answers an unreadable address with EFAULT, or
+// with the bytes copied before it; ReadProcessMemory and WriteProcessMemory on this process report the same.
 struct ProcessVmIovec {
     void* base;
     size_t len;
 };
+// The bytes from p, up to n, that are committed and writable. WriteProcessMemory on its own process writes a
+// read-and-execute (code) page, and fails a range that runs into a read-only page as a whole; Linux's
+// process_vm_writev fails on either with EFAULT, or writes the bytes before it.
+size_t writable_prefix(char* p, size_t n) {
+    size_t ok = 0;
+    while (ok < n) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(p + ok, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD)) break;
+        const DWORD access = mbi.Protect & 0xff;
+        if (access != PAGE_READWRITE && access != PAGE_WRITECOPY && access != PAGE_EXECUTE_READWRITE &&
+            access != PAGE_EXECUTE_WRITECOPY) {
+            break;
+        }
+        ok = static_cast<size_t>(static_cast<char*>(mbi.BaseAddress) + mbi.RegionSize - p);
+    }
+    return ok < n ? ok : n;
+}
 int64_t process_vm_copy(int pid, const ProcessVmIovec* local, uint64_t local_n, const ProcessVmIovec* remote,
                         uint64_t remote_n, uint64_t flags, bool write) {
     constexpr uint64_t kIovMax = 1024;
@@ -1425,8 +1440,13 @@ int64_t process_vm_copy(int pid, const ProcessVmIovec* local, uint64_t local_n, 
             auto* l = static_cast<char*>(local[li].base) + lo;
             auto* r = static_cast<char*>(remote[ri].base) + ro;
             SIZE_T done = 0;
-            const BOOL ok = write ? WriteProcessMemory(GetCurrentProcess(), r, l, n, &done)
-                                  : ReadProcessMemory(GetCurrentProcess(), r, l, n, &done);
+            BOOL ok;
+            if (write) {
+                const size_t can = writable_prefix(r, n);
+                ok = (can == 0 || WriteProcessMemory(GetCurrentProcess(), r, l, can, &done)) && can == n;
+            } else {
+                ok = ReadProcessMemory(GetCurrentProcess(), r, l, n, &done);
+            }
             total += static_cast<int64_t>(done);
             if (!ok) {
                 if (total == 0) return *guest_errno() = kEFAULT, -1;
