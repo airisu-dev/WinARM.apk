@@ -94,6 +94,10 @@ public:
 
     static GuestLinker* process();
 
+    // dlclose drops the reference but unloads nothing (no finalizers, no unmapping): for a process that is ending
+    // while its threads still run library code. Android never unmaps at exit either.
+    static void retain_libraries();
+
     // Loads `name` and its dependencies, or returns the library if it is
     // already loaded (matched by path, soname or file name). `name` is UTF-8:
     // a path if it contains a slash or a backslash, else a file name looked up
